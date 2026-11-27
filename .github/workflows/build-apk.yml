@@ -1,0 +1,65 @@
+name: Build debug APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # PRoot / libandroid-shmem / talloc sources are vendored in third_party/.
+      # Fail early if they are missing (e.g. empty submodule folders).
+      - name: Verify native sources
+        run: |
+          test -f third_party/proot/src/cli/proot.c
+          test -f third_party/libandroid-shmem/shmem.c
+          test -f third_party/talloc/talloc.c
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK / NDK / CMake components
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build online debug APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleOnlineDebug --no-daemon --stacktrace
+
+      - name: Locate APK
+        id: apk
+        run: |
+          APK=$(find app/build/outputs/apk -name '*.apk' | head -n1)
+          test -n "$APK"
+          cp "$APK" CodeNest-debug.apk
+          ls -l CodeNest-debug.apk
+          echo "path=CodeNest-debug.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="debug-${{ github.run_number }}"
+          gh release create "$TAG" CodeNest-debug.apk \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "CodeNest debug build #${{ github.run_number }}" \
+            --notes "Debug-signed APK (arm64-v8a, Android 9+). Built by GitHub Actions run ${{ github.run_id }}."
